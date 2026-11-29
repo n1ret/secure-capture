@@ -12,9 +12,17 @@
 #include <QDebug>
 #include <QMetaProperty>
 #include <QRegularExpression>
+#include <qchar.h>
+#include <qcontainerfwd.h>
+#include <qhashfunctions.h>
+#include <qlist.h>
 #include <qlogging.h>
+#include <qobject.h>
+#include <qvariant.h>
 
 namespace {
+using MatchingType = KWin::SecureCapture::MatchingType;
+
 const auto serviceName = QStringLiteral("org.kde.SecureCapture");
 const auto objectPath = QStringLiteral("/SecureCapture");
 const auto configGroup = QStringLiteral("SecureCapture");
@@ -22,6 +30,55 @@ const auto configGroup = QStringLiteral("SecureCapture");
 bool validPattern(const QString &pattern) {
   return !pattern.isEmpty() && !pattern.contains(QLatin1Char('\n')) &&
          !pattern.contains(QLatin1Char('\r'));
+}
+
+QString matchingTypeToString(MatchingType type) {
+  switch (type) {
+  case MatchingType::DesktopFile:
+    return QStringLiteral("desktopFile");
+  case MatchingType::ResourceClass:
+    return QStringLiteral("resourceClass");
+  case MatchingType::Title:
+    return QStringLiteral("title");
+  }
+}
+
+std::optional<MatchingType> stringToMatchingType(const QString &str) {
+  if (str == QLatin1String("desktopFile")) {
+    return MatchingType::DesktopFile;
+  } else if (str == QLatin1String("resourceClass")) {
+    return MatchingType::ResourceClass;
+  } else if (str == QLatin1String("title")) {
+    return MatchingType::Title;
+  }
+
+  return std::nullopt;
+}
+
+QString applicationIdentifier(KWin::Window *window, MatchingType type) {
+  switch (type) {
+  case MatchingType::DesktopFile:
+    return window->desktopFileName();
+  case MatchingType::ResourceClass:
+    return window->resourceClass();
+  case MatchingType::Title:
+    return window->caption();
+  }
+}
+
+bool matchesPattern(const QString &value, const QString &pattern) {
+  QString expression;
+  const QStringList parts = pattern.split(QLatin1Char('*'));
+  for (qsizetype i = 0; i < parts.size(); ++i) {
+    if (i > 0) {
+      expression += QStringLiteral(".*");
+    }
+    expression += QRegularExpression::escape(parts.at(i));
+  }
+  return QRegularExpression(QStringLiteral("\\A") + expression +
+                            QStringLiteral("\\z"))
+      .match(value)
+      .hasMatch();
 }
 
 #ifndef QT_NO_DEBUG
@@ -56,7 +113,6 @@ SecureCaptureEffect::SecureCaptureEffect() {
           &SecureCaptureEffect::windowClosed);
 
   loadConfiguration();
-  parseTriggers();
 
   QDBusConnection bus = QDBusConnection::sessionBus();
   _backendAvailable = bus.registerService(serviceName);
@@ -103,9 +159,26 @@ bool SecureCaptureEffect::protectTabSwitcher() const {
 
 bool SecureCaptureEffect::backendAvailable() const { return _backendAvailable; }
 
-QStringList SecureCaptureEffect::allowlist() const { return _allowlist; }
+QStringList SecureCaptureEffect::allowlist() const {
+  QStringList result;
+  for (const AllowlistEntry &entry : _allowlist) {
+    result.append(QStringLiteral("%1\t%2")
+                      .arg(matchingTypeToString(entry.type))
+                      .arg(entry.pattern));
+  }
+  return result;
+}
 
-QStringList SecureCaptureEffect::triggers() const { return _triggerStrings; }
+QStringList SecureCaptureEffect::triggers() const {
+  QStringList result;
+  for (const TriggerEntry &trigger : _triggers) {
+    result.append(QStringLiteral("%1\t%2\t%3")
+                      .arg(matchingTypeToString(trigger.type))
+                      .arg(trigger.enable)
+                      .arg(trigger.pattern));
+  }
+  return result;
+}
 
 void SecureCaptureEffect::setEnabled(bool enabled) {
   if (_manualEnabled == enabled) {
@@ -162,46 +235,73 @@ void SecureCaptureEffect::setProtectTabSwitcher(bool protect) {
       {{QStringLiteral("protectTabSwitcher"), _protectTabSwitcher}});
 }
 
-void SecureCaptureEffect::setAllowlist(const QStringList &patterns) {
-  QStringList filtered;
-  for (const QString &pattern : patterns) {
-    const QString trimmed = pattern.trimmed();
-    if (validPattern(trimmed) && !filtered.contains(trimmed)) {
-      filtered.append(trimmed);
+void SecureCaptureEffect::setAllowlist(const QStringList &allowlist) {
+  QList<AllowlistEntry> parsed;
+  for (const auto &entry : allowlist) {
+    auto splitted = entry.split(QChar::fromLatin1('\t'));
+
+    auto typeStr = splitted.value(0);
+    auto type = stringToMatchingType(typeStr);
+    if (!type.has_value()) {
+      sendErrorReply(
+          QStringLiteral("InvalidMatchingType"),
+          QStringLiteral("Invalid allowlist entry type: %1").arg(typeStr));
+      return;
+    }
+
+    AllowlistEntry allowlistEntry{type.value(), splitted.value(1)};
+
+    if (validPattern(allowlistEntry.pattern) &&
+        !parsed.contains(allowlistEntry)) {
+      parsed.append(allowlistEntry);
     }
   }
-  if (_allowlist == filtered) {
+  if (_allowlist == parsed) {
     return;
   }
-  _allowlist = filtered;
+  _allowlist = parsed;
+
   saveConfiguration();
   if (_active) {
     updateCaptureWindowSelection();
   }
 
-  emitPropertiesChanged({{QStringLiteral("allowlist"), _allowlist}});
+  emitPropertiesChanged(
+      {{QStringLiteral("allowlist"), SecureCaptureEffect::allowlist()}});
 }
 
-void SecureCaptureEffect::setTriggers(const QStringList &rules) {
-  QStringList filtered;
-  for (const QString &rule : rules) {
-    const QStringList fields = rule.split(QLatin1Char('\t'));
-    if (fields.size() == 2 && validPattern(fields.at(0)) &&
-        (fields.at(1) == QLatin1String("enable") ||
-         fields.at(1) == QLatin1String("disable"))) {
-      filtered.append(fields.at(0).trimmed() + QLatin1Char('\t') +
-                      fields.at(1));
+void SecureCaptureEffect::setTriggers(const QStringList &triggers) {
+  QList<TriggerEntry> parsed;
+  for (const auto &entry : triggers) {
+    auto splitted = entry.split(QChar::fromLatin1('\t'));
+
+    auto typeStr = splitted.value(0);
+    auto type = stringToMatchingType(typeStr);
+    if (!type.has_value()) {
+      sendErrorReply(
+          QStringLiteral("InvalidMatchingType"),
+          QStringLiteral("Invalid trigger entry type: %1").arg(typeStr));
+      return;
+    }
+
+    TriggerEntry triggerEntry{type.value(),
+                              splitted.value(1) == QStringLiteral("1"),
+                              splitted.value(2)};
+
+    if (validPattern(triggerEntry.pattern) && !parsed.contains(triggerEntry)) {
+      parsed.append(triggerEntry);
     }
   }
-  if (_triggerStrings == filtered) {
+  if (_triggers == parsed) {
     return;
   }
-  _triggerStrings = filtered;
-  parseTriggers();
+  _triggers = parsed;
+
   saveConfiguration();
   updateState();
 
-  emitPropertiesChanged({{QStringLiteral("triggers"), _triggerStrings}});
+  emitPropertiesChanged(
+      {{QStringLiteral("triggers"), SecureCaptureEffect::triggers()}});
 }
 
 void SecureCaptureEffect::loadConfiguration() {
@@ -216,8 +316,9 @@ void SecureCaptureEffect::loadConfiguration() {
                        ? group.readEntry("ProtectPanels", false)
                        : protectEssentialWindows;
   _protectTabSwitcher = group.readEntry("ProtectTabSwitcher", false);
-  _allowlist = group.readEntry("Allowlist", QStringList{});
-  _triggerStrings = group.readEntry("Triggers", QStringList{});
+
+  setAllowlist(group.readEntry("Allowlist", QStringList{}));
+  setTriggers(group.readEntry("Triggers", QStringList{}));
 }
 
 void SecureCaptureEffect::saveConfiguration() {
@@ -226,19 +327,9 @@ void SecureCaptureEffect::saveConfiguration() {
   group.writeEntry("ProtectDesktop", _protectDesktop);
   group.writeEntry("ProtectPanels", _protectPanels);
   group.writeEntry("ProtectTabSwitcher", _protectTabSwitcher);
-  group.writeEntry("Allowlist", _allowlist);
-  group.writeEntry("Triggers", _triggerStrings);
+  group.writeEntry("Allowlist", allowlist());
+  group.writeEntry("Triggers", triggers());
   group.sync();
-}
-
-void SecureCaptureEffect::parseTriggers() {
-  _triggers.clear();
-  for (const QString &rule : _triggerStrings) {
-    const QStringList fields = rule.split(QLatin1Char('\t'));
-    if (fields.size() == 2) {
-      _triggers.append({fields.at(0), fields.at(1) == QLatin1String("enable")});
-    }
-  }
 }
 
 std::optional<bool>
@@ -254,8 +345,9 @@ SecureCaptureEffect::hasActiveTrigger(EffectWindow *excludeWindow) const {
     if (!isApplicationWindow(window)) {
       continue;
     }
-    const QString identifier = applicationIdentifier(window);
-    for (const Trigger &trigger : _triggers) {
+    for (const auto &trigger : _triggers) {
+      const QString identifier = applicationIdentifier(window, trigger.type);
+
       if (matchesPattern(identifier, trigger.pattern)) {
         if (!triggerState.has_value()) {
           triggerState = trigger.enable;
@@ -314,7 +406,8 @@ bool SecureCaptureEffect::isWindowProtectable(Window *window) const {
   return (_protectDesktop && window->isDesktop()) ||
          (_protectPanels && (window->isDock() || window->isAppletPopup() ||
                              window->isTooltip())) ||
-         (_protectTabSwitcher && isTabSwitcher(window));
+         (_protectTabSwitcher && isTabSwitcher(window)) ||
+         window->caption() == QStringLiteral("Clipboard Popup");
 }
 
 bool SecureCaptureEffect::isTabSwitcher(Window *window) const {
@@ -341,31 +434,11 @@ void SecureCaptureEffect::updateCaptureWindowSelection() {
   }
 }
 
-QString SecureCaptureEffect::applicationIdentifier(Window *window) const {
-  const QString desktopId = window->desktopFileName();
-  return desktopId.isEmpty() ? window->resourceClass() : desktopId;
-}
-
-bool SecureCaptureEffect::matchesPattern(const QString &value,
-                                         const QString &pattern) const {
-  QString expression;
-  const QStringList parts = pattern.split(QLatin1Char('*'));
-  for (qsizetype i = 0; i < parts.size(); ++i) {
-    if (i > 0) {
-      expression += QStringLiteral(".*");
-    }
-    expression += QRegularExpression::escape(parts.at(i));
-  }
-  return QRegularExpression(QStringLiteral("\\A") + expression +
-                            QStringLiteral("\\z"))
-      .match(value)
-      .hasMatch();
-}
-
 bool SecureCaptureEffect::isAllowlisted(Window *window) const {
-  const QString identifier = applicationIdentifier(window);
-  for (const QString &pattern : _allowlist) {
-    if (matchesPattern(identifier, pattern)) {
+  for (const auto &entry : _allowlist) {
+    const QString identifier = applicationIdentifier(window, entry.type);
+
+    if (matchesPattern(identifier, entry.pattern)) {
       return true;
     }
   }

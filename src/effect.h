@@ -4,13 +4,20 @@
 
 #include <kwin/effect/effect.h>
 
+#include <QDBusContext>
 #include <QHash>
 #include <QStringList>
+#include <qcontainerfwd.h>
+#include <qobject.h>
 
 namespace KWin {
+namespace SecureCapture {
+enum class MatchingType { DesktopFile, ResourceClass, Title };
+}
+
 class Window;
 
-class SecureCaptureEffect final : public Effect {
+class SecureCaptureEffect final : public Effect, protected QDBusContext {
   Q_OBJECT
   Q_CLASSINFO("D-Bus Interface", "org.kde.SecureCapture")
   Q_PROPERTY(bool active READ active)
@@ -47,9 +54,24 @@ public Q_SLOTS:
   Q_SCRIPTABLE void setTriggers(const QStringList &rules);
 
 private:
-  struct Trigger {
+  struct AllowlistEntry {
+    SecureCapture::MatchingType type;
     QString pattern;
-    bool enable = false;
+
+    bool operator==(const AllowlistEntry &other) const {
+      return type == other.type && pattern == other.pattern;
+    }
+  };
+
+  struct TriggerEntry {
+    SecureCapture::MatchingType type;
+    bool enable;
+    QString pattern;
+
+    bool operator==(const TriggerEntry &other) const {
+      return type == other.type && enable == other.enable &&
+             pattern == other.pattern;
+    }
   };
 
   void loadConfiguration();
@@ -64,11 +86,9 @@ private:
   bool isWindowProtectable(Window *window) const;
   bool isTabSwitcher(Window *window) const;
   void updateCaptureWindowSelection();
-  QString applicationIdentifier(Window *window) const;
-  bool matchesPattern(const QString &value, const QString &pattern) const;
   bool isAllowlisted(Window *window) const;
-  std::optional<bool> hasActiveTrigger(EffectWindow *excludeWindow = nullptr) const;
-  void parseTriggers();
+  std::optional<bool>
+  hasActiveTrigger(EffectWindow *excludeWindow = nullptr) const;
 
   void emitPropertiesChanged(const QVariantMap &changed);
 
@@ -79,9 +99,8 @@ private:
   bool _protectPanels = false;
   bool _protectTabSwitcher = false;
   bool _backendAvailable = false;
-  QStringList _allowlist;
-  QStringList _triggerStrings;
-  QList<Trigger> _triggers;
+  QList<AllowlistEntry> _allowlist;
+  QList<TriggerEntry> _triggers;
   QHash<Window *, bool> _preActiveCaptureState;
 };
 } // namespace KWin

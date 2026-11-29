@@ -21,9 +21,6 @@ PlasmoidItem {
     readonly property bool protectDesktop: kwinAvailable && Boolean(backendValues.protectDesktop)
     readonly property bool protectPanels: kwinAvailable && Boolean(backendValues.protectPanels)
     readonly property bool protectTabSwitcher: kwinAvailable && Boolean(backendValues.protectTabSwitcher)
-    property string patternText
-    property string triggerText
-    property bool nextTriggerEnables: true
 
     function send(member, args) {
         if (!backendAvailable) {
@@ -66,35 +63,35 @@ PlasmoidItem {
         setProperty("setDisabled", value);
     }
 
-    function addPattern(text) {
-        const value = text.trim();
-        if (!value)
+    function addAllowlistEntry(type, pattern) {
+        const entry = `${type}\t${pattern.trim()}`;
+        if (!pattern.trim())
             return false;
 
-        const values = (backendValues.allowlist || []).slice();
-        if (!values.includes(value)) {
-            values.push(value);
-            setProperty("setAllowlist", values);
+        const allowlist = (backendValues.allowlist || []).slice();
+        if (!allowlist.includes(entry)) {
+            allowlist.push(entry);
+            setProperty("setAllowlist", allowlist);
         }
         return true;
     }
 
-    function removePattern(index) {
-        const values = (backendValues.allowlist || []).slice();
-        values.splice(index, 1);
-        setProperty("setAllowlist", values);
+    function removeAllowlistEntry(index) {
+        const allowlist = (backendValues.allowlist || []).slice();
+        allowlist.splice(index, 1);
+        setProperty("setAllowlist", allowlist);
     }
 
-    function addTrigger(text) {
-        const value = text.trim();
-        if (!value)
+    function addTrigger(type, enable, pattern) {
+        const entry = `${type}\t${enable ? "1" : "0"}\t${pattern.trim()}`;
+
+        if (!pattern.trim())
             return false;
 
-        const values = (backendValues.triggers || []).slice();
-        const rule = value + "\t" + (nextTriggerEnables ? "enable" : "disable");
-        if (!values.includes(rule)) {
-            values.push(rule);
-            setProperty("setTriggers", values);
+        const triggers = (backendValues.triggers || []).slice();
+        if (!triggers.includes(entry)) {
+            triggers.push(entry);
+            setProperty("setTriggers", triggers);
         }
         return true;
     }
@@ -261,28 +258,41 @@ PlasmoidItem {
         }
 
         RowLayout {
-            Layout.fillWidth: true
+            Layout.fillHeight: false
 
             IdentifierPicker {
                 target: patternField
+                pickingType: matchingTypeAllowlist.matchingType
                 available: root.kwinAvailable
+            }
+
+            MatchingType {
+                id: matchingTypeAllowlist
+                enabled: root.kwinAvailable
             }
 
             QQC2.TextField {
                 id: patternField
 
                 function submit() {
-                    if (root.addPattern(text))
+                    if (root.addAllowlistEntry(
+                        matchingTypeAllowlist.typeName,
+                        text
+                    ))
                         text = "";
                 }
 
                 Layout.fillWidth: true
+                Layout.fillHeight: true
+
                 enabled: root.backendAvailable
                 placeholderText: i18n("org.example.App or *browser*")
                 onAccepted: submit()
             }
 
             SquareButton {
+                Layout.fillHeight: true
+
                 text: "+"
                 enabled: root.backendAvailable && patternField.text.trim().length > 0
                 onClicked: patternField.submit()
@@ -296,23 +306,20 @@ PlasmoidItem {
                 model: root.backendValues.allowlist || []
 
                 delegate: RowLayout {
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: removeButton.implicitHeight
-                        radius: Kirigami.Units.cornerRadius
-                        color: Kirigami.Theme.alternateBackgroundColor
+                    RowLayout {
+                        MediumIcon {
+                            source: matchingTypeAllowlist.getIcon(
+                                matchingTypeAllowlist.fromString(
+                                    modelData.split("\t")[0]
+                                )
+                            )
+                        }
 
                         QQC2.Label {
-                            text: modelData
-                            elide: Text.ElideRight
+                            Layout.fillWidth: true
 
-                            anchors {
-                                left: parent.left
-                                right: parent.right
-                                leftMargin: Kirigami.Units.largeSpacing
-                                rightMargin: Kirigami.Units.smallSpacing
-                                verticalCenter: parent.verticalCenter
-                            }
+                            text: modelData.split("\t")[1]
+                            elide: Text.ElideRight
 
                             QQC2.ToolTip.text: text
                             QQC2.ToolTip.visible: truncated && hoverHandler.hovered
@@ -321,18 +328,26 @@ PlasmoidItem {
 
                         TapHandler {
                             onTapped: {
-                                patternField.text = modelData
+                                matchingTypeAllowlist.matchingType = matchingTypeAllowlist.fromString(modelData.split("\t")[0])
+                                patternField.text = modelData.split("\t")[1]
                                 patternField.forceActiveFocus()
 
-                                root.removePattern(index)
+                                root.removeAllowlistEntry(index)
                             }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: Kirigami.Theme.alternateBackgroundColor
+                            radius: Kirigami.Units.cornerRadius
+                            z: -1
                         }
                     }
 
                     SquareButton {
                         id: removeButton
                         text: "×"
-                        onClicked: root.removePattern(index)
+                        onClicked: root.removeAllowlistEntry(index)
                     }
                 }
             }
@@ -345,35 +360,55 @@ PlasmoidItem {
         }
 
         RowLayout {
-            Layout.fillWidth: true
+            Layout.fillHeight: false
+
+            QtObject {
+                id: triggerVars
+                property bool nextTriggerEnables: true
+            }
 
             IdentifierPicker {
+                id: triggerPicker
                 target: triggerField
+                pickingType: matchingTypeTrigger.matchingType
                 available: root.kwinAvailable
             }
 
-            SquareButton {
-                Layout.preferredHeight: triggerField.implicitHeight
+            MatchingType {
+                id: matchingTypeTrigger
+                enabled: root.kwinAvailable
+            }
 
-                text: root.nextTriggerEnables ? "🟢" : "🔴"
-                onClicked: root.nextTriggerEnables = !root.nextTriggerEnables
+            SquareButton {
+                Layout.fillHeight: true
+
+                text: triggerVars.nextTriggerEnables ? "🟢" : "🔴"
+                onClicked: triggerVars.nextTriggerEnables = !triggerVars.nextTriggerEnables
             }
 
             QQC2.TextField {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
                 id: triggerField
 
                 function submit() {
-                    if (root.addTrigger(text))
+                    if (root.addTrigger(
+                        matchingTypeTrigger.typeName,
+                        triggerVars.nextTriggerEnables,
+                        text
+                    ))
                         text = "";
                 }
 
-                Layout.fillWidth: true
                 enabled: root.backendAvailable
                 placeholderText: i18n("Application pattern")
                 onAccepted: submit()
             }
 
             SquareButton {
+                Layout.fillHeight: true
+
                 text: "+"
                 enabled: root.backendAvailable && triggerField.text.trim().length > 0
                 onClicked: triggerField.submit()
@@ -387,26 +422,23 @@ PlasmoidItem {
                 model: root.backendValues.triggers || []
 
                 delegate: RowLayout {
-                    Rectangle {
-                        Layout.fillWidth: true
-                        height: removeButton.implicitHeight
-                        radius: Kirigami.Units.cornerRadius
-                        color: Kirigami.Theme.alternateBackgroundColor
+                    RowLayout {
+                        MediumIcon {
+                            source: matchingTypeTrigger.getIcon(
+                                matchingTypeTrigger.fromString(
+                                    modelData.split("\t")[0]
+                                )
+                            )
+                        }
 
                         QQC2.Label {
+                            Layout.fillWidth: true
+
                             text: {
-                                let [pattern, state] = modelData.split("\t");
-                                return (state === "enable" ? "🟢" : "🔴") + "   " + pattern;
+                                let [_, enable, pattern] = modelData.split("\t");
+                                return `${enable === "1" ? "🟢" : "🔴"}   ${pattern}`;
                             }
                             elide: Text.ElideRight
-
-                            anchors {
-                                left: parent.left
-                                right: parent.right
-                                leftMargin: Kirigami.Units.largeSpacing
-                                rightMargin: Kirigami.Units.smallSpacing
-                                verticalCenter: parent.verticalCenter
-                            }
 
                             QQC2.ToolTip.text: text
                             QQC2.ToolTip.visible: truncated && hoverHandler.hovered
@@ -415,14 +447,22 @@ PlasmoidItem {
 
                         TapHandler {
                             onTapped: {
-                                let [pattern, state] = modelData.split("\t")
+                                let [type, enable, pattern] = modelData.split("\t")
 
-                                root.nextTriggerEnables = state === "enable"
+                                matchingTypeTrigger.matchingType = matchingTypeTrigger.fromString(type)
+                                triggerVars.nextTriggerEnables = enable === "1"
                                 triggerField.text = pattern
                                 triggerField.forceActiveFocus()
 
                                 root.removeTrigger(index)
                             }
+                        }
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: Kirigami.Theme.alternateBackgroundColor
+                            radius: Kirigami.Units.cornerRadius
+                            z: -1
                         }
                     }
 

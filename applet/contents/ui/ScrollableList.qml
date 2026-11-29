@@ -8,20 +8,18 @@ QQC2.ScrollView {
 
     default property alias content: column.data
 
-    property real maxHeight: Kirigami.Units.gridUnit * 5
-
-    readonly property bool scrollable: column.implicitHeight > maxHeight
+    readonly property bool scrollable: column.implicitHeight > availableHeight
 
     Layout.fillHeight: true
     Layout.fillWidth: true
-    Layout.rightMargin: scrollable ? -QQC2.ScrollBar.vertical.width : 0
+    Layout.rightMargin: -QQC2.ScrollBar.vertical.width
 
     padding: 0
 
     ColumnLayout {
         id: column
 
-        width: scroll.availableWidth
+        width: scroll.width - scroll.QQC2.ScrollBar.vertical.width
         spacing: Kirigami.Units.smallSpacing
     }
 
