@@ -13,6 +13,26 @@
 namespace KWin {
 namespace SecureCapture {
 enum class MatchingType { DesktopFile, ResourceClass, Title };
+
+struct AllowlistEntry {
+    SecureCapture::MatchingType type;
+    QString pattern;
+
+    bool operator==(const AllowlistEntry &other) const {
+      return type == other.type && pattern == other.pattern;
+    }
+  };
+
+  struct TriggerEntry {
+    SecureCapture::MatchingType type;
+    bool enable;
+    QString pattern;
+
+    bool operator==(const TriggerEntry &other) const {
+      return type == other.type && enable == other.enable &&
+             pattern == other.pattern;
+    }
+  };
 }
 
 class Window;
@@ -54,26 +74,6 @@ public Q_SLOTS:
   Q_SCRIPTABLE void setTriggers(const QStringList &rules);
 
 private:
-  struct AllowlistEntry {
-    SecureCapture::MatchingType type;
-    QString pattern;
-
-    bool operator==(const AllowlistEntry &other) const {
-      return type == other.type && pattern == other.pattern;
-    }
-  };
-
-  struct TriggerEntry {
-    SecureCapture::MatchingType type;
-    bool enable;
-    QString pattern;
-
-    bool operator==(const TriggerEntry &other) const {
-      return type == other.type && enable == other.enable &&
-             pattern == other.pattern;
-    }
-  };
-
   void loadConfiguration();
   void saveConfiguration();
   void updateState(EffectWindow *excludeWindow = nullptr);
@@ -99,8 +99,8 @@ private:
   bool _protectPanels = false;
   bool _protectTabSwitcher = false;
   bool _backendAvailable = false;
-  QList<AllowlistEntry> _allowlist;
-  QList<TriggerEntry> _triggers;
+  QList<SecureCapture::AllowlistEntry> _allowlist;
+  QList<SecureCapture::TriggerEntry> _triggers;
   QHash<Window *, bool> _preActiveCaptureState;
 };
 } // namespace KWin

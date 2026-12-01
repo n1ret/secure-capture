@@ -19,9 +19,12 @@
 #include <qlogging.h>
 #include <qobject.h>
 #include <qvariant.h>
+#include <tuple>
 
 namespace {
 using MatchingType = KWin::SecureCapture::MatchingType;
+using TriggerEntry = KWin::SecureCapture::TriggerEntry;
+using AllowlistEntry = KWin::SecureCapture::AllowlistEntry;
 
 const auto serviceName = QStringLiteral("org.kde.SecureCapture");
 const auto objectPath = QStringLiteral("/SecureCapture");
@@ -79,6 +82,57 @@ bool matchesPattern(const QString &value, const QString &pattern) {
                             QStringLiteral("\\z"))
       .match(value)
       .hasMatch();
+}
+
+std::variant<QList<AllowlistEntry>, std::tuple<QString, QString>>
+parseAllowlist(const QStringList &allowlist) {
+  QList<AllowlistEntry> parsed;
+  for (const auto &entry : allowlist) {
+    auto splitted = entry.split(QChar::fromLatin1('\t'));
+
+    auto typeStr = splitted.value(0);
+    auto type = stringToMatchingType(typeStr);
+    if (!type.has_value()) {
+      return std::make_tuple(
+          QStringLiteral("InvalidMatchingType"),
+          QStringLiteral("Invalid allowlist entry type: %1").arg(typeStr));
+    }
+
+    AllowlistEntry allowlistEntry{type.value(), splitted.value(1)};
+
+    if (validPattern(allowlistEntry.pattern) &&
+        !parsed.contains(allowlistEntry)) {
+      parsed.append(allowlistEntry);
+    }
+  }
+
+  return parsed;
+}
+
+std::variant<QList<TriggerEntry>, std::tuple<QString, QString>>
+parseTriggers(const QStringList &triggers) {
+  QList<TriggerEntry> parsed;
+  for (const auto &entry : triggers) {
+    auto splitted = entry.split(QChar::fromLatin1('\t'));
+
+    auto typeStr = splitted.value(0);
+    auto type = stringToMatchingType(typeStr);
+    if (!type.has_value()) {
+      return std::make_tuple(
+          QStringLiteral("InvalidMatchingType"),
+          QStringLiteral("Invalid trigger entry type: %1").arg(typeStr));
+    }
+
+    TriggerEntry triggerEntry{type.value(),
+                              splitted.value(1) == QStringLiteral("1"),
+                              splitted.value(2)};
+
+    if (validPattern(triggerEntry.pattern) && !parsed.contains(triggerEntry)) {
+      parsed.append(triggerEntry);
+    }
+  }
+
+  return parsed;
 }
 
 #ifndef QT_NO_DEBUG
@@ -236,25 +290,14 @@ void SecureCaptureEffect::setProtectTabSwitcher(bool protect) {
 }
 
 void SecureCaptureEffect::setAllowlist(const QStringList &allowlist) {
+  auto result = parseAllowlist(allowlist);
   QList<AllowlistEntry> parsed;
-  for (const auto &entry : allowlist) {
-    auto splitted = entry.split(QChar::fromLatin1('\t'));
-
-    auto typeStr = splitted.value(0);
-    auto type = stringToMatchingType(typeStr);
-    if (!type.has_value()) {
-      sendErrorReply(
-          QStringLiteral("InvalidMatchingType"),
-          QStringLiteral("Invalid allowlist entry type: %1").arg(typeStr));
-      return;
-    }
-
-    AllowlistEntry allowlistEntry{type.value(), splitted.value(1)};
-
-    if (validPattern(allowlistEntry.pattern) &&
-        !parsed.contains(allowlistEntry)) {
-      parsed.append(allowlistEntry);
-    }
+  if (std::holds_alternative<decltype(parsed)>(result)) {
+    parsed = std::get<decltype(parsed)>(result);
+  } else {
+    auto error = std::get<std::tuple<QString, QString>>(result);
+    sendErrorReply(std::get<0>(error), std::get<1>(error));
+    return;
   }
   if (_allowlist == parsed) {
     return;
@@ -271,26 +314,14 @@ void SecureCaptureEffect::setAllowlist(const QStringList &allowlist) {
 }
 
 void SecureCaptureEffect::setTriggers(const QStringList &triggers) {
+  auto result = parseTriggers(triggers);
   QList<TriggerEntry> parsed;
-  for (const auto &entry : triggers) {
-    auto splitted = entry.split(QChar::fromLatin1('\t'));
-
-    auto typeStr = splitted.value(0);
-    auto type = stringToMatchingType(typeStr);
-    if (!type.has_value()) {
-      sendErrorReply(
-          QStringLiteral("InvalidMatchingType"),
-          QStringLiteral("Invalid trigger entry type: %1").arg(typeStr));
-      return;
-    }
-
-    TriggerEntry triggerEntry{type.value(),
-                              splitted.value(1) == QStringLiteral("1"),
-                              splitted.value(2)};
-
-    if (validPattern(triggerEntry.pattern) && !parsed.contains(triggerEntry)) {
-      parsed.append(triggerEntry);
-    }
+  if (std::holds_alternative<decltype(parsed)>(result)) {
+    parsed = std::get<decltype(parsed)>(result);
+  } else {
+    auto error = std::get<std::tuple<QString, QString>>(result);
+    sendErrorReply(std::get<0>(error), std::get<1>(error));
+    return;
   }
   if (_triggers == parsed) {
     return;
@@ -317,8 +348,20 @@ void SecureCaptureEffect::loadConfiguration() {
                        : protectEssentialWindows;
   _protectTabSwitcher = group.readEntry("ProtectTabSwitcher", false);
 
-  setAllowlist(group.readEntry("Allowlist", QStringList{}));
-  setTriggers(group.readEntry("Triggers", QStringList{}));
+  auto allowlistVariant = parseAllowlist(group.readEntry("Allowlist", QStringList{}));
+  if (std::holds_alternative<QList<AllowlistEntry>>(allowlistVariant)) {
+    _allowlist = std::get<QList<AllowlistEntry>>(allowlistVariant);
+  } else {
+    auto error = std::get<std::tuple<QString, QString>>(allowlistVariant);
+    qWarning() << "Failed to load allowlist:" << std::get<1>(error);
+  }
+  auto triggersVariant = parseTriggers(group.readEntry("Triggers", QStringList{}));
+  if (std::holds_alternative<QList<TriggerEntry>>(triggersVariant)) {
+    _triggers = std::get<QList<TriggerEntry>>(triggersVariant);
+  } else {
+    auto error = std::get<std::tuple<QString, QString>>(triggersVariant);
+    qWarning() << "Failed to load triggers:" << std::get<1>(error);
+  }
 }
 
 void SecureCaptureEffect::saveConfiguration() {
